@@ -9,7 +9,9 @@ use alloy::primitives::B256;
 use eyre::{eyre, Result};
 use reqwest::{IntoUrl, Url};
 
-use helios_consensus_core::consensus_spec::MainnetConsensusSpec;
+use helios_consensus_core::consensus_spec::{
+    ConsensusSpec, GnosisConsensusSpec, MainnetConsensusSpec,
+};
 use helios_core::execution::cache::CachingProvider;
 use helios_core::execution::providers::block::block_cache::BlockCache;
 use helios_core::execution::providers::historical::eip2935::Eip2935Provider;
@@ -252,10 +254,28 @@ impl<DB: Database> EthereumClientBuilder<DB> {
         };
 
         let config = Arc::new(config);
-        let consensus = ConsensusClient::<MainnetConsensusSpec, HttpRpc, DB>::new(
-            &config.consensus_rpc,
-            config.clone(),
-        )?;
+
+        if uses_gnosis_spec(config.chain.chain_id) {
+            Self::build_with_spec::<GnosisConsensusSpec>(
+                config,
+                #[cfg(not(target_arch = "wasm32"))]
+                rpc_address,
+            )
+        } else {
+            Self::build_with_spec::<MainnetConsensusSpec>(
+                config,
+                #[cfg(not(target_arch = "wasm32"))]
+                rpc_address,
+            )
+        }
+    }
+
+    fn build_with_spec<S: ConsensusSpec>(
+        config: Arc<Config>,
+        #[cfg(not(target_arch = "wasm32"))] rpc_address: Option<SocketAddr>,
+    ) -> Result<EthereumClient> {
+        let consensus =
+            ConsensusClient::<S, HttpRpc, DB>::new(&config.consensus_rpc, config.clone())?;
 
         if let Some(verifiable_api) = &config.verifiable_api {
             let block_provider = BlockCache::<Ethereum>::new();
@@ -299,6 +319,11 @@ impl<DB: Database> EthereumClientBuilder<DB> {
     }
 }
 
+/// Gnosis Chain has its own consensus preset; every other chain uses mainnet's.
+fn uses_gnosis_spec(chain_id: u64) -> bool {
+    Network::from_chain_id(chain_id).is_ok_and(|network| network == Network::Gnosis)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl EthereumClientBuilder<FileDB> {
     pub fn with_file_db(self) -> Self {
@@ -309,5 +334,18 @@ impl EthereumClientBuilder<FileDB> {
 impl EthereumClientBuilder<ConfigDB> {
     pub fn with_config_db(self) -> Self {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::uses_gnosis_spec;
+
+    #[test]
+    fn only_chain_100_uses_the_gnosis_spec() {
+        assert!(uses_gnosis_spec(100));
+        for chain_id in [1, 11_155_111, 560_048, 7_091_047_534, 10_200, 0] {
+            assert!(!uses_gnosis_spec(chain_id), "chain {chain_id}");
+        }
     }
 }

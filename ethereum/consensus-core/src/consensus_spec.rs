@@ -39,6 +39,10 @@ pub trait ConsensusSpec: 'static + Default + Sync + Send + Clone + Debug + Parti
     fn sync_committee_size() -> u64 {
         Self::SyncCommitteeSize::to_u64()
     }
+
+    fn seconds_per_slot() -> u64 {
+        12
+    }
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
@@ -66,6 +70,38 @@ impl ConsensusSpec for MainnetConsensusSpec {
     type MaxConsolidationRequests = typenum::U2;
 }
 
+/// The Gnosis Chain preset. It differs from mainnet in the slots per epoch, the epochs per sync
+/// committee period, the withdrawals per payload (the limit is part of the payload's tree hash)
+/// and the slot time.
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct GnosisConsensusSpec;
+
+impl ConsensusSpec for GnosisConsensusSpec {
+    type MaxProposerSlashings = typenum::U16;
+    type MaxAttesterSlashings = typenum::U2;
+    type MaxAttesterSlashingsElectra = typenum::U1;
+    type MaxAttestations = typenum::U128;
+    type MaxAttestationsElectra = typenum::U8;
+    type MaxCommitteesPerSlot = typenum::U64;
+    type MaxValidatorsPerSlot = typenum::U131072;
+    type MaxDeposits = typenum::U16;
+    type MaxVoluntaryExits = typenum::U16;
+    type MaxBlsToExecutionChanged = typenum::U16;
+    type MaxBlobKzgCommitments = typenum::U4096;
+    type MaxWithdrawals = typenum::U8;
+    type MaxValidatorsPerCommittee = typenum::U2048;
+    type SlotsPerEpoch = typenum::U16;
+    type EpochsPerSyncCommitteePeriod = typenum::U512;
+    type SyncCommitteeSize = typenum::U512;
+    type MaxDepositRequests = typenum::U8192;
+    type MaxWithdrawalRequests = typenum::U16;
+    type MaxConsolidationRequests = typenum::U2;
+
+    fn seconds_per_slot() -> u64 {
+        5
+    }
+}
+
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
 pub struct MinimalConsensusSpec;
 
@@ -89,4 +125,8 @@ impl ConsensusSpec for MinimalConsensusSpec {
     type MaxDepositRequests = typenum::U4;
     type MaxWithdrawalRequests = typenum::U2;
     type MaxConsolidationRequests = typenum::U1;
+
+    fn seconds_per_slot() -> u64 {
+        6
+    }
 }

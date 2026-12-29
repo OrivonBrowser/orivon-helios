@@ -12,7 +12,6 @@ use alloy::rpc::types::{
 use async_trait::async_trait;
 use eyre::{eyre, Result};
 use revm::context::result::ExecutionResult;
-use revm::context_interface::block::BlobExcessGasAndPrice;
 use tokio::{
     select,
     sync::{broadcast::Sender, watch},
@@ -543,13 +542,10 @@ impl<N: NetworkSpec, C: Consensus<N::BlockResponse>, E: ExecutionProvider<N>> He
             .ok_or(eyre!(ClientError::BlockNotFound(block_id)))?;
 
         if let Some(excess_blob_gas) = block.header().excess_blob_gas() {
-            // Get blob base fee update fraction based on fork
-            let blob_base_fee_update_fraction = self
+            // The price is the chain's own: its floor and its update fraction in the block's fork
+            let price = self
                 .fork_schedule
-                .get_blob_base_fee_update_fraction(block.header().timestamp());
-
-            let price = BlobExcessGasAndPrice::new(excess_blob_gas, blob_base_fee_update_fraction)
-                .blob_gasprice;
+                .blob_gas_price(excess_blob_gas, block.header().timestamp());
             Ok(U256::from(price))
         } else {
             Ok(U256::ZERO)

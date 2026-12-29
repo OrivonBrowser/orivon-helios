@@ -147,6 +147,11 @@ impl CheckpointFallback {
         &self,
         network: &crate::config::networks::Network,
     ) -> eyre::Result<B256> {
+        if !self.services.contains_key(network) {
+            return Err(eyre::eyre!(
+                "no checkpoint fallback services for the {network} network"
+            ));
+        }
         let services = &self.get_healthy_fallback_services(network);
         Self::fetch_latest_checkpoint_from_services(&services[..]).await
     }
@@ -319,5 +324,20 @@ where
     match value {
         StringOrNumber::String(s) => s.parse().map_err(D::Error::custom),
         StringOrNumber::Number(v) => Ok(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_network_without_fallback_services_is_an_error() {
+        let fallback = CheckpointFallback::new();
+        let err = fallback
+            .fetch_latest_checkpoint(&networks::Network::Gnosis)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("no checkpoint fallback services"));
     }
 }

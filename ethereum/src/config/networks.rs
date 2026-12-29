@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use strum::EnumIter;
 use url::Url;
 
-use helios_common::fork_schedule::ForkSchedule;
+use helios_common::fork_schedule::{BlobFeeFractions, ForkSchedule};
 use helios_consensus_core::types::{Fork, Forks};
 
 use crate::config::base::BaseConfig;
@@ -25,6 +25,7 @@ pub enum Network {
     Sepolia,
     Hoodi,
     Plataberget,
+    Gnosis,
 }
 
 impl FromStr for Network {
@@ -36,6 +37,7 @@ impl FromStr for Network {
             "sepolia" => Ok(Self::Sepolia),
             "hoodi" => Ok(Self::Hoodi),
             "plataberget" => Ok(Self::Plataberget),
+            "gnosis" => Ok(Self::Gnosis),
             _ => Err(eyre::eyre!("network not recognized")),
         }
     }
@@ -48,6 +50,7 @@ impl Display for Network {
             Self::Sepolia => "sepolia",
             Self::Hoodi => "hoodi",
             Self::Plataberget => "plataberget",
+            Self::Gnosis => "gnosis",
         };
 
         f.write_str(str)
@@ -61,6 +64,7 @@ impl Network {
             Self::Sepolia => sepolia(),
             Self::Hoodi => hoodi(),
             Self::Plataberget => plataberget(),
+            Self::Gnosis => gnosis(),
         }
     }
 
@@ -70,6 +74,7 @@ impl Network {
             11155111 => Ok(Network::Sepolia),
             560048 => Ok(Network::Hoodi),
             7091047534 => Ok(Network::Plataberget),
+            100 => Ok(Network::Gnosis),
             _ => Err(eyre::eyre!("chain id not known")),
         }
     }
@@ -297,6 +302,62 @@ pub fn plataberget() -> BaseConfig {
     }
 }
 
+/// Gnosis Chain. The genesis root, fork versions and fork epochs are the values a Gnosis beacon
+/// node serves at `/eth/v1/beacon/genesis` and `/eth/v1/config/fork_schedule`. No checkpoint is
+/// built in: the weak subjectivity period on this chain is about ten hours, so any root shipped
+/// with a release is already too old to trust, and the caller supplies a recent one.
+pub fn gnosis() -> BaseConfig {
+    BaseConfig {
+        rpc_port: 8545,
+        consensus_rpc: None,
+        chain: ChainConfig {
+            chain_id: 100,
+            genesis_time: 1638993340,
+            genesis_root: b256!("f5dcb5564e829aab27264b9becd5dfaa017085611224cb3036f573368dbb9d47"),
+        },
+        forks: Forks {
+            genesis: Fork {
+                epoch: 0,
+                fork_version: fixed_bytes!("00000064"),
+            },
+            altair: Fork {
+                epoch: 512,
+                fork_version: fixed_bytes!("01000064"),
+            },
+            bellatrix: Fork {
+                epoch: 385536,
+                fork_version: fixed_bytes!("02000064"),
+            },
+            capella: Fork {
+                epoch: 648704,
+                fork_version: fixed_bytes!("03000064"),
+            },
+            deneb: Fork {
+                epoch: 889856,
+                fork_version: fixed_bytes!("04000064"),
+            },
+            electra: Fork {
+                epoch: 1337856,
+                fork_version: fixed_bytes!("05000064"),
+            },
+            fulu: Fork {
+                epoch: 1714688,
+                fork_version: fixed_bytes!("06000064"),
+            },
+            gloas: Fork {
+                epoch: u64::MAX,
+                fork_version: fixed_bytes!("07000064"),
+            },
+        },
+        execution_forks: EthereumForkSchedule::gnosis(),
+        max_checkpoint_age: 36_000, // 10 hours
+        strict_checkpoint_age: true,
+        #[cfg(not(target_arch = "wasm32"))]
+        data_dir: Some(data_dir(Network::Gnosis)),
+        ..std::default::Default::default()
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn data_dir(network: Network) -> PathBuf {
     match home_dir() {
@@ -424,6 +485,47 @@ impl EthereumForkSchedule {
             ..Default::default()
         }
     }
+
+    /// The timestamps are `genesis_time + epoch * 16 * 5` for the consensus fork of the same
+    /// name. The execution forks before Shanghai are left at 0: this client only ever proves
+    /// blocks from the last few hours, all of them after the merge.
+    fn gnosis() -> ForkSchedule {
+        ForkSchedule {
+            frontier_timestamp: 0,
+            homestead_timestamp: 0,
+            dao_timestamp: 0,
+            tangerine_timestamp: 0,
+            spurious_dragon_timestamp: 0,
+            byzantium_timestamp: 0,
+            constantinople_timestamp: 0,
+            petersburg_timestamp: 0,
+            istanbul_timestamp: 0,
+            muir_glacier_timestamp: 0,
+            berlin_timestamp: 0,
+            london_timestamp: 0,
+            arrow_glacier_timestamp: 0,
+            gray_glacier_timestamp: 0,
+            paris_timestamp: 0,
+            shanghai_timestamp: 1690889660,
+            cancun_timestamp: 1710181820,
+            prague_timestamp: 1746021820,
+            osaka_timestamp: 1776168380,
+            bpo1_timestamp: u64::MAX,
+            bpo2_timestamp: u64::MAX,
+            amsterdam_timestamp: u64::MAX,
+            // Gnosis Chain's blob base fee never falls below 1 gwei, and follows the excess blob gas by an update fraction of its own (target 1 blob, maximum 2),
+            // the same in Cancun and in Prague, whose EIP-7691 it keeps at its Cancun values. No blob-parameter-only fork is scheduled, so the BPO timestamps stay at the maximum.
+            // Sources: the `blobSchedule` of Nethermind's `gnosis.json` and `network-upgrades/dencun.md` and `pectra.md` of gnosischain/specs.
+            min_blob_base_fee: 1_000_000_000,
+            blob_fee_fractions: BlobFeeFractions {
+                cancun: 1_112_826,
+                prague: 1_112_826,
+                ..BlobFeeFractions::default()
+            },
+
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -447,6 +549,60 @@ mod tests {
                     .get_blob_base_fee_update_fraction(timestamp),
                 11_684_671
             );
+        }
+    }
+
+    #[test]
+    fn gnosis_execution_forks_follow_the_consensus_epochs() {
+        let config = Network::Gnosis.to_base_config();
+        let timestamp_of = |epoch: u64| config.chain.genesis_time + epoch * 16 * 5;
+
+        assert_eq!(config.chain.chain_id, 100);
+        assert_eq!(
+            config.execution_forks.shanghai_timestamp,
+            timestamp_of(config.forks.capella.epoch)
+        );
+        assert_eq!(
+            config.execution_forks.cancun_timestamp,
+            timestamp_of(config.forks.deneb.epoch)
+        );
+        assert_eq!(
+            config.execution_forks.prague_timestamp,
+            timestamp_of(config.forks.electra.epoch)
+        );
+        assert_eq!(
+            config.execution_forks.osaka_timestamp,
+            timestamp_of(config.forks.fulu.epoch)
+        );
+        assert_eq!(config.forks.gloas.epoch, u64::MAX);
+    }
+
+    #[test]
+    fn gnosis_is_named_and_found_by_chain_id() {
+        assert_eq!("gnosis".parse::<Network>().unwrap(), Network::Gnosis);
+        assert_eq!(Network::Gnosis.to_string(), "gnosis");
+        assert_eq!(Network::from_chain_id(100).unwrap(), Network::Gnosis);
+    }
+
+    #[test]
+    fn gnosis_has_no_built_in_checkpoint_and_a_ten_hour_age_limit() {
+        let config = Network::Gnosis.to_base_config();
+        assert_eq!(config.default_checkpoint, alloy::primitives::B256::ZERO);
+        assert_eq!(config.max_checkpoint_age, 36_000);
+        assert!(config.strict_checkpoint_age);
+        assert!(config.consensus_rpc.is_none());
+    }
+
+    #[test]
+    fn the_other_networks_keep_their_chain_ids() {
+        for (network, chain_id) in [
+            (Network::Mainnet, 1),
+            (Network::Sepolia, 11_155_111),
+            (Network::Hoodi, 560_048),
+            (Network::Plataberget, 7_091_047_534),
+        ] {
+            assert_eq!(network.to_base_config().chain.chain_id, chain_id);
+            assert_eq!(Network::from_chain_id(chain_id).unwrap(), network);
         }
     }
 }

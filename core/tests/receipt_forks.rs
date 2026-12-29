@@ -119,3 +119,75 @@ fn real_mainnet_bpo2_block_receipts_must_be_accepted() {
     }
     verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &forks()).unwrap();
 }
+
+/// Gnosis Chain's blob base fee has a floor of 1 gwei where Ethereum's is 1 wei, and its servers report receipts accordingly.
+fn gnosis_forks() -> helios_common::fork_schedule::ForkSchedule {
+    helios_ethereum::config::networks::Network::Gnosis
+        .to_base_config()
+        .execution_forks
+}
+
+/// Gnosis Chain's `BLOB_GASPRICE_UPDATE_FRACTION`, in Cancun and in Prague: its blob target is 1 and its maximum 2, so the price moves slower than Ethereum's.
+/// Primary sources: the `blobSchedule` of Nethermind's `gnosis.json` and `network-upgrades/dencun.md` and `pectra.md` of gnosischain/specs.
+const GNOSIS_FRACTION: u128 = 1_112_826;
+
+/// A block with blob gas in excess is priced by the chain's own fraction, in each fork a Gnosis block can be in, and a receipt priced by Ethereum's is refused.
+#[test]
+fn gnosis_prices_blob_gas_with_its_own_update_fraction() {
+    let gnosis = gnosis_forks();
+    // Cancun began at 1710181820 on Gnosis Chain, Prague at 1746021820 and Osaka at 1776168380.
+    for (timestamp, ethereum) in [(1710338135, 3338477), (1746612311, 5007716), (1776168380, 5007716)] {
+        assert_eq!(gnosis.get_blob_base_fee_update_fraction(timestamp), GNOSIS_FRACTION as u64);
+        let (block, mut receipts) = fixture(envelopes(false), timestamp, ethereum, 1, true);
+        let excess = block.header.excess_blob_gas.unwrap() as u128;
+        assert!(excess > 0);
+        receipts[3].blob_gas_price = Some(fake_exponential(1_000_000_000, excess, GNOSIS_FRACTION));
+        verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &gnosis).unwrap();
+        receipts[3].blob_gas_price = Some(fake_exponential(1_000_000_000, excess, ethereum as u128));
+        assert!(
+            verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &gnosis).is_err(),
+            "a receipt priced with Ethereum's update fraction was accepted on Gnosis Chain at {timestamp}"
+        );
+    }
+    for (timestamp, fraction) in [(1710338135, 3338477), (1746612311, 5007716)] {
+        assert_eq!(forks().get_blob_base_fee_update_fraction(timestamp), fraction);
+    }
+}
+
+#[test]
+fn gnosis_floors_the_blob_price_at_one_gwei() {
+    assert_eq!(gnosis_forks().min_blob_base_fee, 1_000_000_000);
+    assert_eq!(forks().min_blob_base_fee, 1);
+    let (block, mut receipts) = fixture(envelopes(false), 1746612311, 5007716, 1, true);
+    let excess = block.header.excess_blob_gas.unwrap() as u128;
+    receipts[3].blob_gas_price = Some(fake_exponential(1_000_000_000, excess, GNOSIS_FRACTION));
+    verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &gnosis_forks()).unwrap();
+    assert!(
+        verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &forks()).is_err(),
+        "the Gnosis price is not Ethereum's"
+    );
+}
+
+#[test]
+fn gnosis_rejects_the_ethereum_blob_price() {
+    let (block, receipts) = fixture(envelopes(false), 1746612311, 5007716, 1, true);
+    assert!(
+        verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &gnosis_forks())
+            .is_err(),
+        "a receipt priced with a 1 wei floor was accepted on Gnosis Chain"
+    );
+}
+
+#[test]
+fn a_zero_blob_gas_used_matches_a_transaction_without_blobs() {
+    let (block, mut receipts) = fixture(envelopes(false), 1746612311, 5007716, 1, true);
+    assert_eq!(receipts[0].blob_gas_used, None);
+    receipts[0].blob_gas_used = Some(0);
+    verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &forks()).unwrap();
+    receipts[0].blob_gas_used = Some(1);
+    assert!(
+        verify_authenticated_block_receipts::<Ethereum>(&receipts, &block, &forks()).is_err(),
+        "a transaction without blobs was given blob gas"
+    );
+}
+

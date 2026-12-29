@@ -151,17 +151,16 @@ impl NetworkSpec for Ethereum {
         let contract_address = tx.is_create().then(|| tx.inner.signer().create(tx.nonce()));
         let blob_gas_used = tx.blob_gas_used();
         let blob_gas_price = blob_gas_used.and_then(|_| {
-            block.header.excess_blob_gas.map(|excess| {
-                alloy::eips::eip4844::fake_exponential(
-                    1,
-                    excess as u128,
-                    forks.get_blob_base_fee_update_fraction(block.header.timestamp) as u128,
-                )
-            })
+            block
+                .header
+                .excess_blob_gas
+                .map(|excess| forks.blob_gas_price(excess, block.header.timestamp))
         });
         receipt.contract_address == contract_address
             && receipt.effective_gas_price == tx.effective_gas_price(block.header.base_fee_per_gas)
-            && receipt.blob_gas_used == blob_gas_used
+            // A server may report `blobGasUsed: 0` for a transaction that carries no blobs where another leaves the field out. Neither is part of the consensus
+            // receipt the trie root proves, and the transaction decides whether it carries blobs, so for one that does not 0 and absent are the same answer.
+            && receipt.blob_gas_used.unwrap_or(0) == blob_gas_used.unwrap_or(0)
             && receipt.blob_gas_price == blob_gas_price
     }
 

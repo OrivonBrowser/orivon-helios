@@ -89,18 +89,32 @@ impl EthereumClient {
             "sepolia" => networks::sepolia(),
             "hoodi" => networks::hoodi(),
             "plataberget" => networks::plataberget(),
+            "gnosis" => networks::gnosis(),
             other => Err(JsError::new(&format!("invalid network: {other}")))?,
         };
 
         let chain_id = base.chain.chain_id;
 
-        let checkpoint = Some(
-            checkpoint
-                .as_ref()
-                .map(|c| c.strip_prefix("0x").unwrap_or(c.as_str()))
-                .and_then(|c| B256::from_hex(c).ok())
-                .unwrap_or(base.default_checkpoint),
-        );
+        let checkpoint = checkpoint
+            .as_ref()
+            .map(|c| c.strip_prefix("0x").unwrap_or(c.as_str()))
+            .and_then(|c| B256::from_hex(c).ok())
+            .unwrap_or(base.default_checkpoint);
+
+        if checkpoint == B256::ZERO {
+            return Err(JsError::new(&format!(
+                "the {network} network has no built-in checkpoint: pass a recent one"
+            )));
+        }
+        let checkpoint = Some(checkpoint);
+
+        // A network that sets `strict_checkpoint_age` refuses a checkpoint older than its limit.
+        // The others keep the default of 0 and a warning.
+        let (max_checkpoint_age, strict_checkpoint_age) = if base.strict_checkpoint_age {
+            (base.max_checkpoint_age, true)
+        } else {
+            (0, false)
+        };
 
         let consensus_rpc = if let Some(rpc) = consensus_rpc {
             Url::parse(&rpc)
@@ -130,6 +144,8 @@ impl EthereumClient {
             chain: base.chain,
             forks: base.forks,
             execution_forks: base.execution_forks,
+            max_checkpoint_age,
+            strict_checkpoint_age,
 
             database_type: Some(db_type),
             ..Default::default()

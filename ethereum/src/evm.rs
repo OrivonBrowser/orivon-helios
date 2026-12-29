@@ -181,15 +181,12 @@ impl<E: ExecutionProvider<Ethereum>> EthereumEvm<E> {
     }
 
     fn block_env(block: &Block<Transaction, Header>, fork_schedule: &ForkSchedule) -> BlockEnv {
-        // Get blob base fee update fraction based on fork
-        let blob_base_fee_update_fraction =
-            fork_schedule.get_blob_base_fee_update_fraction(block.header.timestamp());
-
-        let blob_excess_gas_and_price = block
-            .header
-            .excess_blob_gas()
-            .map(|v| BlobExcessGasAndPrice::new(v, blob_base_fee_update_fraction))
-            .unwrap_or_else(|| BlobExcessGasAndPrice::new(0, blob_base_fee_update_fraction));
+        // The price is the chain's own: its floor and its update fraction in the block's fork
+        let excess_blob_gas = block.header.excess_blob_gas().unwrap_or_default();
+        let blob_excess_gas_and_price = BlobExcessGasAndPrice {
+            excess_blob_gas,
+            blob_gasprice: fork_schedule.blob_gas_price(excess_blob_gas, block.header.timestamp()),
+        };
 
         BlockEnv {
             number: U256::from(block.header.number()),
@@ -464,5 +461,49 @@ mod tests {
             result.tx_gas_used() > eip7825::TX_GAS_LIMIT_CAP,
             "{result:?}"
         );
+    }
+
+    /// The blob base fee a local call sees is the chain's own: `BLOBBASEFEE` returns the price made from the chain's floor and update fraction.
+    #[tokio::test]
+    async fn a_local_call_sees_the_blob_base_fee_of_its_chain() {
+        let recipient = address!("2222222222222222222222222222222222222222");
+        let excess: u64 = 20_000_000;
+        // BLOBBASEFEE; MSTORE(0); RETURN(0, 32)
+        let code = alloy::primitives::bytes!("4a60005260206000f3");
+        let mut seen = Vec::new();
+        for (forks, expected) in [
+            (
+                crate::config::networks::gnosis().execution_forks,
+                alloy::eips::eip4844::fake_exponential(1_000_000_000, excess as u128, 1_112_826),
+            ),
+            (
+                crate::config::networks::mainnet().execution_forks,
+                alloy::eips::eip4844::fake_exponential(1, excess as u128, 5_007_716),
+            ),
+        ] {
+            let mut evm = test_evm();
+            evm.fork_schedule = forks;
+            let mut block: Block<Transaction> = Block::default();
+            block.header.gas_limit = 100_000_000;
+            block.header.timestamp = forks.prague_timestamp;
+            block.header.excess_blob_gas = Some(excess);
+            let tx = TransactionRequest::default().to(recipient);
+            let mut db = InMemoryDB::default();
+            db.insert_account_info(
+                recipient,
+                AccountInfo::default().with_code(Bytecode::new_raw(code.clone())),
+            );
+            let result = evm
+                .get_context(&tx, &block, false)
+                .with_db(db)
+                .build_mainnet()
+                .replay()
+                .unwrap()
+                .result;
+            let price = U256::from_be_slice(result.output().unwrap().as_ref());
+            assert_eq!(price, U256::from(expected));
+            seen.push(price);
+        }
+        assert_ne!(seen[0], seen[1]);
     }
 }
